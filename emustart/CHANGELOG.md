@@ -6,6 +6,24 @@ Wszystkie istotne zmiany w EmuStart. Format oparty na
 
 ## [Nieopublikowane]
 
+### Plan: Deck przestaje się wysuwać i reagować na lewy klik (zgłoszenie użytkownika 2026-12-01) — **wydane: Lumen 1.0.79**
+
+Zgłoszenie: kafle na pasku Decka podświetlają się po najechaniu myszą (`:hover`), ale panel nie wysuwa się i nie
+reaguje na lewy klik; prawy klik otwierający menu kontekstowe odblokowuje działanie. W `lumen.log` brak zawieszenia
+renderera (`0` wpisów `nie odpowiada`), a w chwili usterki `DeckApp.show()` w ogóle nie było wywoływane: nieaktywowalne
+okno (`focusable: false` + `WS_EX_NOACTIVATE`) nie dostaje `WM_ACTIVATE(WA_INACTIVE)` ani `WM_KILLFOCUS` po synchronicznym
+zmniejszeniu okna spod kursora przy uruchomieniu gry (`animations: false`), wygaszeniu ekranu lub zamknięciu menu, przez
+co gubione było `mouseenter`/`mouseleave` oraz lewy `click` przy osieroconym przechwyceniu myszy (`SetCapture`), a w
+`lumen.old.log` dodatkowo Windows przycinał wysokość paska z `46 px` do `56 px` (`SM_CYMINTRACK` bez `minHeight: 0`).
+
+| Etap | Zakres | Stan |
+|---|---|---|
+| 25a | **Odporność wejścia myszy i rozmiaru okna Decka:** `minWidth: 0` i `minHeight: 0` na oknie Decka; `makeUnobtrusive` nie nadpisuje `GWL_EXSTYLE` przy każdym `place()`; zwalnianie osieroconego `SetCapture` przy zwijaniu okna, po zamknięciu menu i w strażniku 3 s (z pominięciem aktywnego przeciągania krawędzi); kontrola rzeczywistego `w.getBounds()` i wybudzenia ekranu (`resume`, `unlock-screen`, `appliedGeometry`); otwieranie panelu także z `mousemove` nad paskiem (`deckMoveAction` z ochroną przed brakiem zawartości i dławieniem ponowień IPC), wybór zakładki na `onPointerDown` (`button === 0`), odłożenie zwinięcia po `onLaunch` za `dblclick` i czyszczenie uchwytu dolnej krawędzi (`onLostPointerCapture`); w CI (`lumen.yml`) jawne `npx install-electron` przed testami równoległymi | zrobione — `lumen/src/shared/deck.ts`, `lumen/src/main/desktopLayer.ts`, `lumen/src/main/deckWindow.ts`, `lumen/src/renderer/src/deck/DeckApp.tsx`, `lumen/src/renderer/src/deck/DeckTab.tsx`, `.github/workflows/lumen.yml`; testy Lumena 462 (nowe w `tests/deck.test.ts` i `tests/desktopLayer.test.ts`), typy, build |
+
+**Czego NIE dotyka.** Warstwy nad pulpitem i pod oknami aplikacji (`pinAboveDesktop`), braku kradzieży focusu przy
+kliknięciu w Decka, wyglądu paska i kafelków, ręcznego zamykania panelu kliknięciem otwartej zakładki, trybu TV i
+serwera EmuStart.
+
 ### Plan: nowa seria z jedną grą znika z opcji gry (zgłoszenie użytkownika 2026-11-18) — **wydane: Lumen 1.0.78**
 
 Zgłoszenie: „Opcje gry → Seria → Dołącz do serii… → Utwórz serię «Dragon Lance»” dla Champions of Krynn — lista
