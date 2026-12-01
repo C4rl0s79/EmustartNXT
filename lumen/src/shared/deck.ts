@@ -218,12 +218,13 @@ export function deckMoveAction(
   open: boolean,
   closing: boolean,
   wasOutside: boolean,
-  closedOnDock: boolean
+  closedOnDock: boolean,
+  hasContent = true
 ): DeckMoveResult {
   const inDock = inDeckRect(x, y, geo.dock)
   const inside = inDock || (open && geo.expanded && inDeckRect(x, y, geo.panel))
   const keepClosed = inDock ? closedOnDock : false
-  if (inDock && !keepClosed && (!open || !geo.expanded || closing)) {
+  if (inDock && hasContent && !keepClosed && (!open || !geo.expanded || closing)) {
     return { inside: true, closedOnDock: false, action: 'show' }
   }
   if (inside && wasOutside) {

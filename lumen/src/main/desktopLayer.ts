@@ -84,6 +84,9 @@ const SWP_NOACTIVATE = 0x0010
 const VK_LBUTTON = 0x01
 const VK_RBUTTON = 0x02
 const VK_MBUTTON = 0x04
+const VK_XBUTTON1 = 0x05
+const VK_XBUTTON2 = 0x06
+const MOUSE_VKS = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2] as const
 const MAX_WINDOWS = 20_000
 
 interface User32 {
@@ -198,13 +201,10 @@ export function releaseWindowCapture(hwnd: bigint, force = false): boolean {
   const cap = BigInt(u.getCapture())
   if (cap !== hwnd) return false
   if (!force) {
-    const down =
-      (u.getAsyncKeyState(VK_LBUTTON) & 0x8000) !== 0 ||
-      (u.getAsyncKeyState(VK_RBUTTON) & 0x8000) !== 0 ||
-      (u.getAsyncKeyState(VK_MBUTTON) & 0x8000) !== 0
+    const down = MOUSE_VKS.some((vk) => (u.getAsyncKeyState(vk) & 0x8000) !== 0)
     if (!hasStuckCapture(cap, hwnd, down)) return false
   }
-  return !!u.releaseCapture()
+  return Boolean(u.releaseCapture())
 }
 
 function setPos(hwnd: bigint, after: bigint): boolean {

@@ -29,6 +29,9 @@ const HIDE_MS = DECK_HIDE_MS
 /** zwijanie panelu z animacją (deck.css .deck-panelwrap.is-closing) — okno maleje dopiero po niej */
 const CLOSE_MS = 170
 
+/** minimalny odstęp ponowienia deck.expand przy open && !geo.expanded (normalny obieg IPC trwa kilka ms) */
+const EXPAND_RETRY_MS = 300
+
 /** one wheel notch → one tab; a touchpad's burst of wheel events is not a dozen notches */
 const WHEEL_STEP_MS = 120
 /** the active tab is saved once the wheel stops (deck_app._save_soon) */
@@ -53,6 +56,8 @@ export function DeckApp() {
   const outside = useRef(true)
   /** panel zamknięty ręcznie kliknięciem aktywnej zakładki — ruch myszy po pasku nie otwiera go z powrotem aż do zejścia z paska */
   const closedOnDock = useRef(false)
+  const expandSentAt = useRef(0)
+  const warnedNoContent = useRef(false)
   /** columns changed with Ctrl + wheel, shown before the stored value comes back */
   const [localCols, setLocalCols] = useState<{ id: string; cols: number } | null>(null)
   /** columns are stored once the wheel stops — each stored change went to both windows and the settings file */
@@ -133,10 +138,13 @@ export function DeckApp() {
   }, [storedCols, group?.id])
   const content = geo && group && deck ? tileMetrics(geo.panel.width, cols, group.aspect, deck.showLabels, games.length).content : null
   useEffect(() => {
+    if (content !== null) warnedNoContent.current = false
+    if (open && content !== null) expandSentAt.current = Date.now()
+    else expandSentAt.current = 0
     api().deck.expand(open && content !== null ? content : null)
   }, [open, content])
 
-  const show = (): void => {
+  const show = (fromMove = false): void => {
     clearTimeout(hideTimer.current)
     clearTimeout(closeTimer.current)
     clearTimeout(launchTimer.current)
@@ -144,12 +152,16 @@ export function DeckApp() {
     setClosing(false)
     setOpen(true)
     if (content === null) {
-      // zgłoszenie 2026-11-16: panel przestał się rozwijać — w logu widać, czego brakuje do policzenia jego wysokości
-      console.warn(`[deck] panel bez wysokości: geometria ${geo ? 'jest' : 'brak'}, zakładka ${group ? group.id : 'brak'}, ustawienia ${deck ? 'są' : 'brak'}`)
-    } else if (open) {
+      if (!warnedNoContent.current) {
+        warnedNoContent.current = true
+        // zgłoszenie 2026-11-16: panel przestał się rozwijać — w logu widać, czego brakuje do policzenia jego wysokości
+        console.warn(`[deck] panel bez wysokości: geometria ${geo ? 'jest' : 'brak'}, zakładka ${group ? group.id : 'brak'}, ustawienia ${deck ? 'są' : 'brak'}`)
+      }
+    } else if (open && (!fromMove || Date.now() - expandSentAt.current >= EXPAND_RETRY_MS)) {
       // gdy open już było true, efekt [open, content] się nie uruchomi — wysyłamy expand bezpośrednio,
       // żeby proces główny sprawdził rzeczywisty rozmiar okna (w.getBounds() vs lastWanted)
       if (geo && !geo.expanded) console.warn('[deck] panel otwarty, okno zwinięte — prośba o rozwinięcie ponowiona')
+      expandSentAt.current = Date.now()
       api().deck.expand(content)
     }
   }
@@ -183,10 +195,11 @@ export function DeckApp() {
   // a poza paskiem i panelem (przezroczysty margines okna) planuje zwinięcie
   const onMove = (e: React.MouseEvent): void => {
     if (!geo || dragging.current) return
-    const res = deckMoveAction(geo, e.clientX, e.clientY, open, closing, outside.current, closedOnDock.current)
+    const keepClosed = (e.buttons & 1) !== 0 && closedOnDock.current ? true : closedOnDock.current
+    const res = deckMoveAction(geo, e.clientX, e.clientY, open, closing, outside.current, keepClosed, content !== null)
     outside.current = !res.inside
-    closedOnDock.current = res.closedOnDock
-    if (res.action === 'show') show()
+    closedOnDock.current = (e.buttons & 1) !== 0 && closedOnDock.current ? true : res.closedOnDock
+    if (res.action === 'show') show(true)
     else if (res.action === 'cancelHide') clearTimeout(hideTimer.current)
     else if (res.action === 'hideSoon') hideSoon()
   }
@@ -263,12 +276,10 @@ export function DeckApp() {
       <div
         className="deck-dock"
         style={dock ? { left: dock.x, top: dock.y, width: dock.width, height: dock.height } : undefined}
-        onMouseEnter={() => {
+        onMouseEnter={(e) => {
+          if (closedOnDock.current && e.buttons !== 0) return
           closedOnDock.current = false
           show()
-        }}
-        onMouseLeave={() => {
-          closedOnDock.current = false
         }}
         onWheel={onWheel}
         onContextMenu={(e) => {
@@ -286,7 +297,7 @@ export function DeckApp() {
               showLogos={deck.showLogos}
               // the open tab clicked again closes the panel (the only way when auto hide is off)
               onClick={() => {
-                if (deckTabClick(t.id, active?.id, open, !!geo?.expanded, closing) === 'close') {
+                if (deckTabClick(t.id, active?.id, open, Boolean(geo?.expanded), closing) === 'close') {
                   closedOnDock.current = true
                   close()
                 } else {

@@ -118,7 +118,8 @@ describe('unobtrusiveExStyle & hasStuckCapture', () => {
     const raw = 0x00080000 | WS_EX_APPWINDOW // WS_EX_LAYERED | WS_EX_APPWINDOW
     const updated = unobtrusiveExStyle(raw)
     expect(updated).toBe((0x00080000 | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) >>> 0)
-    expect(unobtrusiveExStyle(updated!)).toBeNull()
+    if (updated === null) throw new Error('expected updated exStyle')
+    expect(unobtrusiveExStyle(updated)).toBeNull()
   })
 
   it('detects stuck mouse capture only when our HWND holds capture with no buttons down', () => {

@@ -332,6 +332,12 @@ describe('deckMoveAction i deckTabClick — odporność wysuwania i kliku po utr
       closedOnDock: false,
       action: 'show'
     })
+    // Gdy brak jeszcze zawartości (ładowanie biblioteki / puste zakładki) — mousemove nie spamuje show()
+    expect(deckMoveAction(closedGeo, x, y, false, false, false, false, false)).toEqual({
+      inside: true,
+      closedOnDock: false,
+      action: 'none'
+    })
   })
 
   it('nie otwiera panelu z powrotem przy ruchu myszy po ręcznym zamknięciu kliknięciem aktywnej zakładki, aż kursor opuści pasek', async () => {

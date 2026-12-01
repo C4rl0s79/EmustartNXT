@@ -51,6 +51,7 @@ jobs:
       - name: Zależności
         run: |
           npm ci
+          npx install-electron
           python -m pip install --upgrade pip
           python -m pip install -r engine/requirements.txt pillow   # pillow: testy grafik (jak windows.yml)
 
@@ -89,6 +90,7 @@ jobs:
       - name: Zależności
         run: |
           npm ci
+          npx install-electron
           python -m pip install --upgrade pip
           python -m pip install -r engine/requirements.txt pyinstaller pillow
 

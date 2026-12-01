@@ -192,7 +192,7 @@ export class DeckWindow {
     powerMonitor.on('resume', this.onScreen)
     powerMonitor.on('unlock-screen', this.onScreen)
     this.screenTimer = setInterval(() => {
-      this.clearCapture(false)
+      if (this.dragHeight === null) this.clearCapture(false)
       const cur = this.window
       if (!cur) return
       if (this.state() !== this.screenState) {
