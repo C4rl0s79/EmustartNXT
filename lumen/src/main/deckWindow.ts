@@ -1,7 +1,19 @@
 import { watchWindow } from './hangWatch'
-import { BrowserWindow, Menu, Tray, screen, type MenuItemConstructorOptions, type NativeImage } from 'electron'
-import { DECK_HIDE_MS, deckGeometry, layoutFor, panelHeightFraction, sameRect, screenKey, type DeckGeometry, type DeckRect, type DeckSettings } from '@shared/deck'
-import { DesktopLayerGuard, handleOf, makeUnobtrusive, pinAboveDesktop, taskbarCreatedMessage } from './desktopLayer'
+import { BrowserWindow, Menu, Tray, powerMonitor, screen, type MenuItemConstructorOptions, type NativeImage } from 'electron'
+import {
+  DECK_HIDE_MS,
+  appliedGeometry,
+  deckGeometry,
+  inDeckRect,
+  layoutFor,
+  panelHeightFraction,
+  sameRect,
+  screenKey,
+  type DeckGeometry,
+  type DeckRect,
+  type DeckSettings
+} from '@shared/deck'
+import { DesktopLayerGuard, handleOf, makeUnobtrusive, pinAboveDesktop, releaseWindowCapture, taskbarCreatedMessage } from './desktopLayer'
 import { log } from './logger'
 
 // The Deck window — Lumen's optional desktop interface: a dock over the wallpaper and below every
@@ -75,6 +87,11 @@ export class DeckWindow {
   private content: number | null = null
   /** the last geometry sent — asked for by the page when it (re)loads */
   private last: DeckGeometry | null = null
+  /** ostatni rozmiar okna żądany w setBounds i ostatni faktycznie przyjęty przez Windows */
+  private lastWanted: DeckRect | null = null
+  private lastActual: DeckRect | null = null
+  private mismatchWarned = ''
+  private settleRetries = 0
   /** the panel's bottom edge is being dragged: its largest height (fraction) until the drag ends */
   private dragHeight: number | null = null
   private cursorTimer: NodeJS.Timeout | undefined
@@ -108,6 +125,8 @@ export class DeckWindow {
     const w = new BrowserWindow({
       show: false,
       frame: false,
+      minWidth: 0,
+      minHeight: 0,
       resizable: false,
       movable: false,
       minimizable: false,
@@ -170,8 +189,20 @@ export class DeckWindow {
     screen.on('display-added', this.onScreen)
     screen.on('display-removed', this.onScreen)
     screen.on('display-metrics-changed', this.onScreen)
+    powerMonitor.on('resume', this.onScreen)
+    powerMonitor.on('unlock-screen', this.onScreen)
     this.screenTimer = setInterval(() => {
-      if (this.state() !== this.screenState) this.place()
+      this.clearCapture(false)
+      const cur = this.window
+      if (!cur) return
+      if (this.state() !== this.screenState) {
+        this.settleRetries = 0
+        this.place()
+      } else if (this.lastActual && !sameRect(cur.getBounds(), this.lastActual)) {
+        log.warn('deck', `okno zmieniło rozmiar poza Deckiem: jest ${rectText(cur.getBounds())}, było ${rectText(this.lastActual)} — ustawiane ponownie`)
+        this.settleRetries = 0
+        this.place()
+      }
     }, SCREEN_CHECK_MS)
     this.host.load(w)
     log.info('deck', 'on')
@@ -190,11 +221,17 @@ export class DeckWindow {
     screen.removeListener('display-added', this.onScreen)
     screen.removeListener('display-removed', this.onScreen)
     screen.removeListener('display-metrics-changed', this.onScreen)
+    powerMonitor.removeListener('resume', this.onScreen)
+    powerMonitor.removeListener('unlock-screen', this.onScreen)
     const w = this.window
     this.dock = null
     this.screenState = ''
     this.content = null
     this.last = null
+    this.lastWanted = null
+    this.lastActual = null
+    this.mismatchWarned = ''
+    this.settleRetries = 0
     if (w) {
       w.destroy()
       log.info('deck', 'off')
@@ -223,13 +260,27 @@ export class DeckWindow {
     }
     w.setBounds(g.window)
     const b = w.getBounds()
+    this.lastWanted = g.window
+    this.lastActual = b
     if (!sameRect(b, g.window)) {
       // zgłoszenie 2026-11-16: panel przestał się rozwijać, okno zostało 46 px — teraz widać, czy Windows nie przyjął rozmiaru
-      log.warn('deck', `okno nie przyjęło rozmiaru: chciane ${rectText(g.window)}, jest ${rectText(b)} (skala ${d.scaleFactor})`)
+      const key = `${rectText(g.window)}->${rectText(b)}@${d.scaleFactor}`
+      if (this.mismatchWarned !== key) {
+        this.mismatchWarned = key
+        log.warn('deck', `okno nie przyjęło rozmiaru: chciane ${rectText(g.window)}, jest ${rectText(b)} (skala ${d.scaleFactor})`)
+      }
+      if (this.settleRetries < 2) {
+        this.settleRetries++
+        this.onScreen()
+      }
+    } else {
+      this.mismatchWarned = ''
+      this.settleRetries = 0
     }
     w.setOpacity(s.opacity)
-    this.last = g
-    this.host.geometry(w, g)
+    const applied = appliedGeometry(g, b)
+    this.last = applied
+    this.host.geometry(w, applied)
     this.pin()
   }
 
@@ -237,16 +288,20 @@ export class DeckWindow {
   expand(content: number | null): void {
     const c = content === null || !Number.isFinite(content) ? null : Math.max(0, Math.min(20_000, content))
     if (c === this.content) {
-      // ta sama prośba, a okno ma inny rozmiar niż ostatnio ustawiony (zmienił je ktoś inny: Windows przy zmianie
-      // trybu ekranu, gra pełnoekranowa) — ustawiane jeszcze raz, zamiast pominąć prośbę
+      // ta sama prośba, a okno ma inny rozmiar niż ostatnio żądany (zmienił je ktoś inny: Windows przy zmianie
+      // trybu ekranu, gra pełnoekranowa, odrzucone setBounds) — ustawiane jeszcze raz, zamiast pominąć prośbę
       const w = this.window
-      if (!w || !this.last || sameRect(w.getBounds(), this.last.window)) return
-      log.warn('deck', `okno ma ${rectText(w.getBounds())} zamiast ${rectText(this.last.window)} — ustawiane ponownie`)
+      const wanted = this.lastWanted ?? this.last?.window
+      if (!w || !wanted || sameRect(w.getBounds(), wanted)) return
+      log.warn('deck', `okno ma ${rectText(w.getBounds())} zamiast ${rectText(wanted)} — ustawiane ponownie`)
+      this.settleRetries = 0
       this.place()
       return
     }
     this.content = c
+    this.settleRetries = 0
     this.place()
+    if (c === null) this.clearCapture(true)
     this.watchCursor(c !== null)
   }
 
@@ -285,14 +340,27 @@ export class DeckWindow {
       }
       const p = screen.getCursorScreenPoint()
       const b = w.getBounds()
-      const inRect = (r: DeckRect): boolean => p.x >= b.x + r.x && p.x < b.x + r.x + r.width && p.y >= b.y + r.y && p.y < b.y + r.y + r.height
-      if (inRect(g.dock) || inRect(g.panel)) this.outsideSince = 0
+      const rx = p.x - b.x
+      const ry = p.y - b.y
+      if (inDeckRect(rx, ry, g.dock) || inDeckRect(rx, ry, g.panel)) this.outsideSince = 0
       else if (!this.outsideSince) this.outsideSince = Date.now()
       else if (Date.now() - this.outsideSince >= DECK_HIDE_MS) {
-        this.outsideSince = Number.MAX_SAFE_INTEGER // once — until the cursor comes back or the panel opens again
+        this.outsideSince = Date.now() // ponów po kolejnym DECK_HIDE_MS, gdyby pojedyncze zwinięcie trwało np. przy przeciąganiu
         this.host.collapse(w)
       }
     }, CURSOR_CHECK_MS)
+  }
+
+  private clearCapture(force: boolean): void {
+    const w = this.window
+    if (!w) return
+    try {
+      if (releaseWindowCapture(handleOf(w.getNativeWindowHandle()), force) && !force) {
+        log.info('deck', 'zwolniono osierocone przechwycenie myszy')
+      }
+    } catch {
+      /* poza Windows lub bez WinAPI */
+    }
   }
 
   private pin(): void {
@@ -337,7 +405,11 @@ export class DeckWindow {
   popupMenu(): void {
     const w = this.window
     if (!w) return
-    Menu.buildFromTemplate(this.menu()).popup({ window: w })
+    this.clearCapture(true)
+    Menu.buildFromTemplate(this.menu()).popup({
+      window: w,
+      callback: () => this.clearCapture(false)
+    })
   }
 
   private async showTray(): Promise<void> {

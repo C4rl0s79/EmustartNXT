@@ -161,6 +161,10 @@ export function sameRect(a: DeckRect, b: DeckRect): boolean {
   return Math.abs(a.x - b.x) <= 1 && Math.abs(a.y - b.y) <= 1 && Math.abs(a.width - b.width) <= 1 && Math.abs(a.height - b.height) <= 1
 }
 
+export function inDeckRect(x: number, y: number, r: DeckRect): boolean {
+  return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+}
+
 export function deckGeometry(area: DeckRect, lay: DeckScreenLayout, content: number | null): DeckGeometry {
   const dock = dockRect(area, lay)
   const width = Math.min(area.width, Math.max(PANEL_MIN_W, Math.floor(area.width * lay.panelWidth)))
@@ -177,6 +181,69 @@ export function deckGeometry(area: DeckRect, lay: DeckScreenLayout, content: num
     panel: { x: panelX - x, y: top - dock.y, width, height },
     expanded: open
   }
+}
+
+/**
+ * Geometria Decka po sprawdzeniu rzeczywistego rozmiaru okna (`w.getBounds()`): jeśli Windows odmówił
+ * rozwinięcia okna poniżej paska (np. podczas zmiany rozdzielczości gry), strona dostaje `expanded: false`,
+ * dzięki czemu kolejne najechanie lub kliknięcie ponowi prośbę zamiast uznać panel za już otwarty.
+ */
+export function appliedGeometry(wanted: DeckGeometry, actual: DeckRect): DeckGeometry {
+  if (!wanted.expanded) return wanted
+  const avail = actual.height - wanted.panel.y
+  if (avail >= PANEL_MIN_ROOM) {
+    return Math.abs(avail - wanted.panel.height) <= 1
+      ? wanted
+      : { ...wanted, window: actual, panel: { ...wanted.panel, height: Math.min(wanted.panel.height, avail) } }
+  }
+  return { ...wanted, window: actual, panel: { ...wanted.panel, height: 0 }, expanded: false }
+}
+
+export interface DeckMoveResult {
+  inside: boolean
+  closedOnDock: boolean
+  action: 'show' | 'cancelHide' | 'hideSoon' | 'none'
+}
+
+/**
+ * Reakcja na ruch kursora w oknie Decka: otwiera panel także przy samym `mousemove` nad paskiem zakładek
+ * (gdy okno `WS_EX_NOACTIVATE` zgubiło wcześniejsze `mouseleave`/`mouseenter`, a CSS `:hover` nadal działa),
+ * ale nie otwiera go z powrotem od razu po ręcznym zamknięciu kliknięciem aktywnej zakładki (`closedOnDock`),
+ * dopóki kursor nie opuści paska.
+ */
+export function deckMoveAction(
+  geo: DeckGeometry,
+  x: number,
+  y: number,
+  open: boolean,
+  closing: boolean,
+  wasOutside: boolean,
+  closedOnDock: boolean
+): DeckMoveResult {
+  const inDock = inDeckRect(x, y, geo.dock)
+  const inside = inDock || (open && geo.expanded && inDeckRect(x, y, geo.panel))
+  const keepClosed = inDock ? closedOnDock : false
+  if (inDock && !keepClosed && (!open || !geo.expanded || closing)) {
+    return { inside: true, closedOnDock: false, action: 'show' }
+  }
+  if (inside && wasOutside) {
+    return { inside: true, closedOnDock: keepClosed, action: 'cancelHide' }
+  }
+  if (!inside && !wasOutside) {
+    return { inside: false, closedOnDock: false, action: open ? 'hideSoon' : 'none' }
+  }
+  return { inside, closedOnDock: keepClosed, action: 'none' }
+}
+
+/** Kliknięcie zakładki paska: zamyka tylko wtedy, gdy ta zakładka jest już faktycznie rozwinięta. */
+export function deckTabClick(
+  tabId: string,
+  activeId: string | undefined,
+  open: boolean,
+  expanded: boolean,
+  closing: boolean
+): 'close' | 'open' {
+  return tabId === activeId && open && expanded && !closing ? 'close' : 'open'
 }
 
 // ---------- tabs ----------

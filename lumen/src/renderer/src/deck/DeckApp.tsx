@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { DECK_DEFAULT_COLS, DECK_HIDE_MS, activeGroup, clampCols, deckCandidates, onDeck, syncGroups, visibleGroups, type DeckGeometry } from '@shared/deck'
+import {
+  DECK_DEFAULT_COLS,
+  DECK_HIDE_MS,
+  activeGroup,
+  clampCols,
+  deckCandidates,
+  deckMoveAction,
+  deckTabClick,
+  onDeck,
+  syncGroups,
+  visibleGroups,
+  type DeckGeometry
+} from '@shared/deck'
 import { api, useStore } from '../store'
 import { findSub, useNav } from '../lib/nav'
 import { subItem } from '../tv/data'
@@ -36,16 +48,20 @@ export function DeckApp() {
   /** panel zjeżdża (animacja), zaraz się zamknie */
   const [closing, setClosing] = useState(false)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const launchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   /** mysz poza dockiem i panelem (choć wciąż w oknie Decka — jest szersze niż one) */
-  const outside = useRef(false)
+  const outside = useRef(true)
+  /** panel zamknięty ręcznie kliknięciem aktywnej zakładki — ruch myszy po pasku nie otwiera go z powrotem aż do zejścia z paska */
+  const closedOnDock = useRef(false)
   /** columns changed with Ctrl + wheel, shown before the stored value comes back */
   const [localCols, setLocalCols] = useState<{ id: string; cols: number } | null>(null)
   /** columns are stored once the wheel stops — each stored change went to both windows and the settings file */
   const colsTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   /** the panel's bottom edge is being dragged: leaving the panel then is not leaving it */
   const dragging = useRef<{ startY: number; startH: number; h: number; raf: number } | null>(null)
-  /** the newest close(), for the main process's "the mouse has left" */
+  /** aktualne close() dla timerów i zwinięcia z procesu głównego */
   const closeRef = useRef<() => void>(() => undefined)
+  const collapseRef = useRef<() => void>(() => undefined)
 
   useEffect(() => {
     const s = useStore.getState()
@@ -64,7 +80,7 @@ export function DeckApp() {
       a.art.onChanged(s.bumpArt),
       a.jobs.onChange(s.setJobs),
       a.deck.onGeometry(setGeo),
-      a.deck.onCollapse(() => closeRef.current())
+      a.deck.onCollapse(() => collapseRef.current())
     ]
     return () => {
       offs.forEach((off) => off())
@@ -72,6 +88,7 @@ export function DeckApp() {
       clearTimeout(colsTimer.current)
       clearTimeout(hideTimer.current)
       clearTimeout(closeTimer.current)
+      clearTimeout(launchTimer.current)
     }
   }, [])
 
@@ -122,14 +139,17 @@ export function DeckApp() {
   const show = (): void => {
     clearTimeout(hideTimer.current)
     clearTimeout(closeTimer.current)
+    clearTimeout(launchTimer.current)
+    outside.current = false
     setClosing(false)
     setOpen(true)
     if (content === null) {
       // zgłoszenie 2026-11-16: panel przestał się rozwijać — w logu widać, czego brakuje do policzenia jego wysokości
       console.warn(`[deck] panel bez wysokości: geometria ${geo ? 'jest' : 'brak'}, zakładka ${group ? group.id : 'brak'}, ustawienia ${deck ? 'są' : 'brak'}`)
-    } else if (open && geo && !geo.expanded) {
-      // „otwarty” tutaj, a okno zwinięte: prośba ponawiana (efekt niżej wysyła ją tylko przy zmianie)
-      console.warn('[deck] panel otwarty, okno zwinięte — prośba o rozwinięcie ponowiona')
+    } else if (open) {
+      // gdy open już było true, efekt [open, content] się nie uruchomi — wysyłamy expand bezpośrednio,
+      // żeby proces główny sprawdził rzeczywisty rozmiar okna (w.getBounds() vs lastWanted)
+      if (geo && !geo.expanded) console.warn('[deck] panel otwarty, okno zwinięte — prośba o rozwinięcie ponowiona')
       api().deck.expand(content)
     }
   }
@@ -148,24 +168,27 @@ export function DeckApp() {
   closeRef.current = () => {
     if (!dragging.current) close()
   }
+  collapseRef.current = () => {
+    if (dragging.current) return
+    outside.current = true
+    closedOnDock.current = false
+    close()
+  }
   const hideSoon = (): void => {
     clearTimeout(hideTimer.current)
     if (deck?.autoHide === false || dragging.current) return
-    hideTimer.current = setTimeout(close, HIDE_MS)
+    hideTimer.current = setTimeout(() => closeRef.current(), HIDE_MS)
   }
-  // mysz w oknie Decka, ale poza dockiem i panelem (np. wyjazd bokiem w przezroczysty pas okna) — jak wyjście z okna
+  // mysz w oknie Decka: otwiera panel również na samym mousemove nad paskiem (gdy okno zgubiło mouseenter),
+  // a poza paskiem i panelem (przezroczysty margines okna) planuje zwinięcie
   const onMove = (e: React.MouseEvent): void => {
     if (!geo || dragging.current) return
-    const inRect = (r: { x: number; y: number; width: number; height: number }): boolean =>
-      e.clientX >= r.x && e.clientX < r.x + r.width && e.clientY >= r.y && e.clientY < r.y + r.height
-    const inside = inRect(geo.dock) || (open && geo.expanded && inRect(geo.panel))
-    if (inside && outside.current) {
-      outside.current = false
-      clearTimeout(hideTimer.current)
-    } else if (!inside && !outside.current) {
-      outside.current = true
-      if (open) hideSoon()
-    }
+    const res = deckMoveAction(geo, e.clientX, e.clientY, open, closing, outside.current, closedOnDock.current)
+    outside.current = !res.inside
+    closedOnDock.current = res.closedOnDock
+    if (res.action === 'show') show()
+    else if (res.action === 'cancelHide') clearTimeout(hideTimer.current)
+    else if (res.action === 'hideSoon') hideSoon()
   }
   const changeCols = useCallback(
     (n: number) => {
@@ -186,6 +209,13 @@ export function DeckApp() {
     const i = Math.max(0, visible.findIndex((g) => g.id === active?.id))
     choose(visible[(i + (e.deltaY > 0 ? 1 : visible.length - 1)) % visible.length].id, SAVE_MS)
   }
+
+  const panelShown = Boolean(geo?.expanded && group && deck)
+  useEffect(() => {
+    if (panelShown || !dragging.current) return
+    cancelAnimationFrame(dragging.current.raf)
+    dragging.current = null
+  }, [panelShown])
 
   // the panel's bottom edge: dragged, it sets the panel's largest height on this screen (stored on release)
   const onEdgeDown = (e: React.PointerEvent<HTMLDivElement>): void => {
@@ -210,7 +240,11 @@ export function DeckApp() {
     if (!d) return
     cancelAnimationFrame(d.raf)
     dragging.current = null
-    e.currentTarget.releasePointerCapture(e.pointerId)
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
+    } catch {
+      /* uchwyt już zwolniony */
+    }
     api().deck.resizePanel(d.h, true)
   }
 
@@ -221,6 +255,7 @@ export function DeckApp() {
       onMouseEnter={() => open && !outside.current && clearTimeout(hideTimer.current)}
       onMouseLeave={() => {
         outside.current = true
+        closedOnDock.current = false
         hideSoon()
       }}
       onMouseMove={onMove}
@@ -228,7 +263,13 @@ export function DeckApp() {
       <div
         className="deck-dock"
         style={dock ? { left: dock.x, top: dock.y, width: dock.width, height: dock.height } : undefined}
-        onMouseEnter={show}
+        onMouseEnter={() => {
+          closedOnDock.current = false
+          show()
+        }}
+        onMouseLeave={() => {
+          closedOnDock.current = false
+        }}
         onWheel={onWheel}
         onContextMenu={(e) => {
           e.preventDefault()
@@ -244,14 +285,23 @@ export function DeckApp() {
               active={t.id === active?.id}
               showLogos={deck.showLogos}
               // the open tab clicked again closes the panel (the only way when auto hide is off)
-              onClick={() => (t.id === active?.id && open ? close() : (choose(t.id), show()))}
+              onClick={() => {
+                if (deckTabClick(t.id, active?.id, open, !!geo?.expanded, closing) === 'close') {
+                  closedOnDock.current = true
+                  close()
+                } else {
+                  closedOnDock.current = false
+                  choose(t.id)
+                  show()
+                }
+              }}
             />
           ))
         ) : (
           <div className="deck-empty">{loaded ? 'Brak zakładek — wszystkie ukryte albo bez gier (prawy klik: menu)' : 'Biblioteka się wczytuje…'}</div>
         )}
       </div>
-      {geo?.expanded && group && deck && (
+      {panelShown && geo && group && deck && (
         <div
           className={`deck-panelwrap ${deck.animations !== false ? 'is-anim' : ''} ${closing ? 'is-closing' : ''}`}
           style={{ position: 'absolute', left: geo.panel.x, top: geo.panel.y }}
@@ -266,7 +316,9 @@ export function DeckApp() {
             onCols={changeCols}
             onLaunch={(g) => {
               api().deck.play(g.id)
-              close() // the panel folds away behind the starting game (deck_app._on_launched)
+              // odłożone za bieżący dblclick/mouseup: przy animations === false natychmiastowy setBounds(46px) zabierał okno spod kursora
+              clearTimeout(launchTimer.current)
+              launchTimer.current = setTimeout(() => closeRef.current(), 0)
             }}
           />
           <div
@@ -276,6 +328,7 @@ export function DeckApp() {
             onPointerMove={onEdgeMove}
             onPointerUp={onEdgeUp}
             onPointerCancel={onEdgeUp}
+            onLostPointerCapture={onEdgeUp}
           />
         </div>
       )}

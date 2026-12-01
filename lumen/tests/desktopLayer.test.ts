@@ -1,5 +1,17 @@
 import { describe, expect, it, vi } from 'vitest'
-import { DesktopLayerGuard, desktopLayer, handleOf, isBelowDesktop, pinPlan, type WinInfo } from '../src/main/desktopLayer'
+import {
+  DesktopLayerGuard,
+  WS_EX_APPWINDOW,
+  WS_EX_NOACTIVATE,
+  WS_EX_TOOLWINDOW,
+  desktopLayer,
+  handleOf,
+  hasStuckCapture,
+  isBelowDesktop,
+  pinPlan,
+  unobtrusiveExStyle,
+  type WinInfo
+} from '../src/main/desktopLayer'
 
 const w = (hwnd: number, cls: string, visible = true): WinInfo => ({ hwnd: BigInt(hwnd), cls, visible })
 const OWN = 99n
@@ -98,5 +110,21 @@ describe('handleOf', () => {
     expect(handleOf(b)).toBe(-2147483632n)
     b.writeBigInt64LE(0x2024en)
     expect(handleOf(b)).toBe(0x2024en)
+  })
+})
+
+describe('unobtrusiveExStyle & hasStuckCapture', () => {
+  it('sets WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW and clears WS_EX_APPWINDOW once, returning null when already set', () => {
+    const raw = 0x00080000 | WS_EX_APPWINDOW // WS_EX_LAYERED | WS_EX_APPWINDOW
+    const updated = unobtrusiveExStyle(raw)
+    expect(updated).toBe((0x00080000 | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) >>> 0)
+    expect(unobtrusiveExStyle(updated!)).toBeNull()
+  })
+
+  it('detects stuck mouse capture only when our HWND holds capture with no buttons down', () => {
+    expect(hasStuckCapture(99n, 99n, false)).toBe(true)
+    expect(hasStuckCapture(99n, 99n, true)).toBe(false)
+    expect(hasStuckCapture(0n, 99n, false)).toBe(false)
+    expect(hasStuckCapture(12n, 99n, false)).toBe(false)
   })
 })

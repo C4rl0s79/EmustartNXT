@@ -48,7 +48,19 @@ export function DeckTab({ sys, label, active, showLogos, onClick }: { sys?: TvSy
   const fits = !size ? false : steam ? steamMark !== 'none' : !!natural && logoReadable(fittedLogoHeight(natural, size, pixel, window.devicePixelRatio || 1))
 
   return (
-    <div ref={box} className={'deck-tab' + (active ? ' active' : '')} onClick={onClick} title={sys?.display ?? label}>
+    <div
+      ref={box}
+      className={'deck-tab' + (active ? ' active' : '')}
+      onPointerDown={(e) => {
+        if (e.button === 0) onClick()
+      }}
+      onClick={(e) => {
+        // klawiatura / wywołanie programowe (detail === 0); mysz reaguje już na wciśnięcie lewego przycisku,
+        // również wtedy, gdy nieaktywowalne okno zgubi mouseup/click
+        if (e.detail === 0) onClick()
+      }}
+      title={sys?.display ?? label}
+    >
       {sys && showLogos && fits ? (
         <SystemLogo
           sysKey={sys.key}

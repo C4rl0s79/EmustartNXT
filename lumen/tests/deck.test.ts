@@ -287,3 +287,89 @@ describe('sameRect — okno Decka ma rozmiar, który mu ustawiono', () => {
     expect(sameRect({ x: 0, y: 0, width: 2560, height: 46 }, want)).toBe(false)
   })
 })
+
+describe('appliedGeometry — rzeczywisty rozmiar okna z w.getBounds()', () => {
+  it('oznacza expanded=false, gdy Windows zatrzymał okno na wysokości paska (46 lub 56 px)', async () => {
+    const { appliedGeometry, deckGeometry } = await import('@shared/deck')
+    const wanted = deckGeometry({ x: 0, y: 0, width: 2560, height: 1400 }, defaultDeckLayout(), 900)
+    expect(wanted.expanded).toBe(true)
+    expect(appliedGeometry(wanted, wanted.window)).toBe(wanted)
+
+    const clampedToDock = appliedGeometry(wanted, { ...wanted.window, height: 46 })
+    expect(clampedToDock.expanded).toBe(false)
+    expect(clampedToDock.panel.height).toBe(0)
+
+    const clampedToMinTrack = appliedGeometry(wanted, { ...wanted.window, height: 56 })
+    expect(clampedToMinTrack.expanded).toBe(false)
+    expect(clampedToMinTrack.panel.height).toBe(0)
+  })
+
+  it('przycina wysokość panelu do faktycznie przyjętego rozmiaru okna, gdy panel częściowo się mieści', async () => {
+    const { appliedGeometry, deckGeometry } = await import('@shared/deck')
+    const wanted = deckGeometry({ x: 0, y: 0, width: 2560, height: 1400 }, defaultDeckLayout(), 900)
+    const partial = appliedGeometry(wanted, { ...wanted.window, height: 400 })
+    expect(partial.expanded).toBe(true)
+    expect(partial.panel.height).toBe(400 - wanted.panel.y)
+  })
+})
+
+describe('deckMoveAction i deckTabClick — odporność wysuwania i kliku po utracie mouseenter/mouseleave', () => {
+  it('wysuwa panel na samym mousemove nad paskiem, nawet gdy wasOutside było fałszem (zgubione mouseleave)', async () => {
+    const { deckGeometry, deckMoveAction } = await import('@shared/deck')
+    const closedGeo = deckGeometry({ x: 0, y: 0, width: 2560, height: 1400 }, defaultDeckLayout(), null)
+    const x = closedGeo.dock.x + 50
+    const y = closedGeo.dock.y + 20
+
+    // Dokładny stan z błędu: okno zwinięte (!open, !expanded), outside.current === false, brak mouseenter
+    expect(deckMoveAction(closedGeo, x, y, false, false, false, false)).toEqual({
+      inside: true,
+      closedOnDock: false,
+      action: 'show'
+    })
+    // Również gdy open === true, ale okno fizycznie nie jest rozwinięte (!geo.expanded)
+    expect(deckMoveAction(closedGeo, x, y, true, false, false, false)).toEqual({
+      inside: true,
+      closedOnDock: false,
+      action: 'show'
+    })
+  })
+
+  it('nie otwiera panelu z powrotem przy ruchu myszy po ręcznym zamknięciu kliknięciem aktywnej zakładki, aż kursor opuści pasek', async () => {
+    const { deckGeometry, deckMoveAction } = await import('@shared/deck')
+    const closedGeo = deckGeometry({ x: 0, y: 0, width: 2560, height: 1400 }, defaultDeckLayout(), null)
+    const inX = closedGeo.dock.x + 50
+    const inY = closedGeo.dock.y + 20
+
+    // Na pasku po ręcznym zamknięciu — pozostaje zamknięty
+    const stay = deckMoveAction(closedGeo, inX, inY, false, false, false, true)
+    expect(stay).toEqual({ inside: true, closedOnDock: true, action: 'none' })
+
+    // Zejście poniżej paska (lub w boczny margines, gdy panel szerszy niż pasek) resetuje closedOnDock
+    const left = deckMoveAction(closedGeo, inX, closedGeo.dock.height + 4, false, false, false, stay.closedOnDock)
+    expect(left.closedOnDock).toBe(false)
+
+    // Ponowne wejście na pasek już otwiera panel
+    const back = deckMoveAction(closedGeo, inX, inY, false, false, !left.inside, left.closedOnDock)
+    expect(back.action).toBe('show')
+  })
+
+  it('nie wysyła show przy zwykłym ruchu po już rozwiniętym pasku, ale anuluje zwijanie podczas animacji zamykania', async () => {
+    const { deckGeometry, deckMoveAction } = await import('@shared/deck')
+    const openGeo = deckGeometry({ x: 0, y: 0, width: 2560, height: 1400 }, defaultDeckLayout(), 600)
+    const inX = openGeo.dock.x + 50
+    const inY = openGeo.dock.y + 20
+
+    expect(deckMoveAction(openGeo, inX, inY, true, false, false, false).action).toBe('none')
+    expect(deckMoveAction(openGeo, inX, inY, true, false, true, false).action).toBe('cancelHide')
+    expect(deckMoveAction(openGeo, inX, inY, true, true, true, false).action).toBe('show')
+  })
+
+  it('klik w aktywną zakładkę zamyka tylko faktycznie rozwinięty panel; gdy okno było zwinięte — otwiera', async () => {
+    const { deckTabClick } = await import('@shared/deck')
+    expect(deckTabClick('pc/steam', 'pc/steam', true, true, false)).toBe('close')
+    expect(deckTabClick('pc/steam', 'pc/steam', true, false, false)).toBe('open')
+    expect(deckTabClick('pc/steam', 'pc/steam', true, true, true)).toBe('open')
+    expect(deckTabClick('pc/steam', 'pc/steam', false, false, false)).toBe('open')
+    expect(deckTabClick('pc/gog', 'pc/steam', true, true, false)).toBe('open')
+  })
+})
